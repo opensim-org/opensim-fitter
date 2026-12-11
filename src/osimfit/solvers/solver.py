@@ -3,7 +3,7 @@ import opensim as osim
 from abc import ABC, abstractmethod
 
 from ..data_sources import Trial
-from ..costs import Cost
+from ..costs import Cost, SquaredLoss
 from ..costs.cost import CostScope, CostTerm
 from ..model import ModelCache
 from .solution import Solution
@@ -267,14 +267,18 @@ class TrackingSolver(Solver):
         The weight to use for position-based tracking costs. Default is 1.0.
     orientation_weight: float, optional
         The weight to use for orientation-based tracking costs. Default is 1.0.
+    position_loss: TrackingLoss, optional
+        The loss applied to each marker and frame-origin position residual. Default is
+        `SquaredLoss()`.
     """
     def __init__(self, model, convergence_tolerance=1e-4, position_weight=1.0,
-                 orientation_weight=1.0):
+                 orientation_weight=1.0, position_loss=SquaredLoss()):
         super().__init__(model, convergence_tolerance)
 
         # Cost function weights.
         self.position_weight = position_weight
         self.orientation_weight = orientation_weight
+        self.position_loss = position_loss
         self.marker_weights: dict[str, float] = {}
         self.frame_position_weights: dict[str, float] = {}
         self.frame_orientation_weights: dict[str, float] = {}

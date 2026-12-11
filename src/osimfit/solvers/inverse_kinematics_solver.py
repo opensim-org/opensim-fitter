@@ -30,6 +30,8 @@ class InverseKinematicsSolver(TrackingSolver):
         See `TrackingSolver`.
     orientation_weight: float, optional
         See `TrackingSolver`.
+    position_loss: TrackingLoss, optional
+        See `TrackingSolver`.
     """
 
     SUPPORTED_INPUTS = frozenset({'coordinates', 'speeds'})
@@ -56,7 +58,8 @@ class InverseKinematicsSolver(TrackingSolver):
         cache = CostCache(self.mc)
         tracking_cost = TrackingCost(
             self.position_weight, self.orientation_weight, self.marker_weights,
-            self.frame_position_weights, self.frame_orientation_weights)
+            self.frame_position_weights, self.frame_orientation_weights,
+            position_loss=self.position_loss)
         named_costs = [CostTerm('tracking', tracking_cost), *self.costs]
 
         # Accumulate each term's value over every sample of every trial, and report the

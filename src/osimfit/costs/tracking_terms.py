@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ..model import ModelCache, StationCache
+from .losses import SquaredLoss, TrackingLoss
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,8 @@ class TrackingTerm(ABC):
     mc: ModelCache
         The `ModelCache` wrapping the OpenSim model used for evaluating the function and
         its Jacobian and caching model information.
+    position_loss: TrackingLoss, optional
+        The loss applied to each task's position residual. Default: `SquaredLoss()`.
 
     Attributes
     ----------
@@ -131,8 +134,9 @@ class TrackingTerm(ABC):
     """
     offset_input: ClassVar[str]
 
-    def __init__(self, mc: ModelCache):
+    def __init__(self, mc: ModelCache, position_loss: TrackingLoss = SquaredLoss()):
         self.mc = mc
+        self.position_loss = position_loss
         self.station_caches: list[StationCache] = []
         self.mobod_indexes = osim.SimTKArrayInt()
         self.stations = osim.SimTKArrayVec3()
@@ -331,8 +335,8 @@ class MarkerTrackingTerm(TrackingTerm):
     """
     offset_input = 'marker_offsets'
 
-    def __init__(self, mc: ModelCache):
-        super().__init__(mc)
+    def __init__(self, mc: ModelCache, position_loss: TrackingLoss = SquaredLoss()):
+        super().__init__(mc, position_loss)
         self.markers = []
         self.weights = []
 
@@ -387,7 +391,8 @@ class MarkerTrackingTerm(TrackingTerm):
         R_GB = poses[:, :, :3][rows]
         positions = (p_GB + (R_GB @ self.station_array[..., None])[..., 0])
         residuals = positions - reference.positions
-        return float(np.sum(reference.weights * np.sum(residuals * residuals, axis=1)))
+        losses = self.position_loss.value(residuals)
+        return float(np.sum(reference.weights * losses))
 
     def calc_jacobian(self, state, inputs) -> dict[str, np.ndarray]:
         jacobian = {name: np.zeros((1, self.mc.num_variables(name)))
@@ -404,7 +409,8 @@ class MarkerTrackingTerm(TrackingTerm):
         # The per-marker error gradient in Ground.
         R_GB = rotations[rows]
         p_GS = origins[rows] + (R_GB @ self.station_array[..., None])[..., 0]
-        gradient = 2.0 * reference.weights[:, None] * (p_GS - reference.positions)
+        residuals = p_GS - reference.positions
+        gradient = reference.weights[:, None] * self.position_loss.gradient(residuals)
 
         # Calculate the Jacobian of the position error with respect to the coordinates.
         if 'coordinates' in jacobian:
@@ -437,8 +443,8 @@ class FrameTrackingTerm(TrackingTerm):
     """
     offset_input = 'frame_offsets'
 
-    def __init__(self, mc: ModelCache):
-        super().__init__(mc)
+    def __init__(self, mc: ModelCache, position_loss: TrackingLoss = SquaredLoss()):
+        super().__init__(mc, position_loss)
         self.frames = []
         self.orientations = []
         self.position_weights = []
@@ -527,8 +533,8 @@ class FrameTrackingTerm(TrackingTerm):
         # so the error stays consistent with any applied offsets.
         positions = origins[rows] + (R_GB @ self.station_array[..., None])[..., 0]
         residuals = positions - reference.positions
-        position_error = reference.position_weights * np.sum(
-            residuals * residuals, axis=1)
+        losses = self.position_loss.value(residuals)
+        position_error = reference.position_weights * losses
 
         # trace(R_ref^T R) == 1 + 2cos(theta), so
         # (3 - trace(R_ref^T R)) / 4 == (1 - cos(theta)) / 2 == sin(theta/2)**2,
@@ -557,8 +563,9 @@ class FrameTrackingTerm(TrackingTerm):
         # The frames' ground positions come from their (possibly offset) cached
         # stations, so the gradient is consistent with any applied offsets.
         positions = origins[rows] + (R_GB @ self.station_array[..., None])[..., 0]
-        gradient = 2.0 * reference.position_weights[:, None] * (
-            positions - reference.positions)
+        residuals = positions - reference.positions
+        gradient = (reference.position_weights[:, None]
+                    * self.position_loss.gradient(residuals))
 
         # E = w_o * (1 - (eps . q_ref)**2) = w_o * (3 - trace(R_ref^T R)) / 4
         #

@@ -14,7 +14,8 @@ from osimfit.model import (ModelCache, BodyScaleGroup, OffsetGroup, MarkerOffset
                            FrameOffsetGroup, EllipsoidRadiiScaleGroup,
                            BeamLengthScaleGroup)
 from osimfit.solvers import SplinedKinematicsSolver
-from osimfit.costs import CostInput, TrackingCost, BilevelCost, CostCache
+from osimfit.costs import (CostInput, TrackingCost, BilevelCost, CostCache,
+                           SquaredLoss, HuberLoss, PseudoHuberLoss)
 from osimfit.costs.cost import CostFunction
 from osimfit.costs.tracking_terms import (FrameTrackingTerm, MarkerTrackingTerm,
                                           TrackingTaskSet)
@@ -47,11 +48,12 @@ def create_sliding_mass_model(child_x_offset: float = 0.0):
     model.finalizeConnections()
     return model
 
-def build_tracking_callback(name, mc, enable_fd=False):
-    tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(mc), FrameTrackingTerm(mc))
+def build_tracking_callback(name, mc, enable_fd=False, position_loss=SquaredLoss()):
+    tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(mc, position_loss),
+                                        FrameTrackingTerm(mc, position_loss))
     cache = CostCache(mc)
-    return CostFunction(name, TrackingCost(), cache, cache.state, tracking_task_set,
-                        enable_fd=enable_fd)
+    return CostFunction(name, TrackingCost(position_loss=position_loss), cache,
+                        cache.state, tracking_task_set, enable_fd=enable_fd)
 
 
 def test_tracking_cost_function_constructs_marker_and_frame_terms():
@@ -152,6 +154,71 @@ def test_tracking_cost_function_jacobian_full_body():
     assert np.allclose(J_jac(0.1).full(), J_fd(0.1).full(), atol=1e-6)
 
 
+# Robust losses for the integration tests below. Their unit tests are in
+# test_losses.py.
+ROBUST_LOSSES = [HuberLoss(0.15), PseudoHuberLoss(0.15)]
+ROBUST_LOSS_IDS = ['huber', 'pseudo_huber']
+
+
+@pytest.mark.parametrize('position_loss', [SquaredLoss(), *ROBUST_LOSSES],
+                         ids=['squared', *ROBUST_LOSS_IDS])
+def test_tracking_cost_function_applies_position_loss(position_loss):
+    model = create_sliding_mass_model()
+    model.initSystem()
+    cost = build_tracking_callback('cost', ModelCache(model),
+                                   position_loss=position_loss)
+    cost.context.marker_term.add_marker(
+        '/markerset/m0', osim.Vec3(0.0, 0, 0), weight=2.0)
+    # m0 sits at world (d, 0, 0) when q=d; reference at the origin. Distances fall on
+    # both sides of delta.
+    for d in (0.01, 0.1, 0.2):
+        expected = 2.0 * position_loss.value(np.array([[d, 0.0, 0.0]]))[0]
+        assert float(cost(CostInput(coordinates=ca.DM([d])))) == pytest.approx(
+            expected, abs=1e-12)
+
+
+@pytest.mark.parametrize('position_loss', ROBUST_LOSSES, ids=ROBUST_LOSS_IDS)
+def test_position_loss_ignores_orientation_error(position_loss):
+    model = osim.Model(MODEL_FPATH)
+    model.initSystem()
+    costs = [build_tracking_callback('cost', ModelCache(model)),
+             build_tracking_callback('cost_robust', ModelCache(model),
+                                     position_loss=position_loss)]
+    # Place the reference at the pelvis origin so only the orientation error remains.
+    x = ca.DM.zeros(len(costs[0].mc.coordinate_q_indexes))
+    for cost in costs:
+        cost.context.frame_term.add_frame(
+            '/bodyset/pelvis', osim.Vec3(0), osim.Quaternion(0.9, 0.1, 0.2, 0.3))
+    values = [float(cost(CostInput(coordinates=x))) for cost in costs]
+    assert values[0] > 0.0
+    assert values[1] == pytest.approx(values[0], abs=1e-12)
+
+
+@pytest.mark.parametrize('position_loss', ROBUST_LOSSES, ids=ROBUST_LOSS_IDS)
+def test_position_loss_jacobian_sliding_mass(position_loss):
+    model = create_sliding_mass_model()
+    model.initSystem()
+    # At q=0.1, m0 is 0.2 from its reference (beyond delta) and m1 is 0.1 from its
+    # reference (within delta).
+    cost_jac = build_tracking_callback('cost_jac', ModelCache(model),
+                                       position_loss=position_loss)
+    cost_fd = build_tracking_callback('cost_fd', ModelCache(model), enable_fd=True,
+                                      position_loss=position_loss)
+
+    for cost in (cost_jac, cost_fd):
+        cost.context.marker_term.add_marker(
+            '/markerset/m0', osim.Vec3(0.3, 0, 0), weight=2.0)
+        cost.context.marker_term.add_marker(
+            '/markerset/m1', osim.Vec3(0.7, 0, 0), weight=1.5)
+
+    x = ca.SX.sym('x', len(cost_jac.mc.coordinate_q_indexes))
+    inputs = CostInput(coordinates=x)
+    J_jac = ca.Function('J_jac', [x], [ca.jacobian(cost_jac(inputs), x)])
+    J_fd = ca.Function('J_fd', [x], [ca.jacobian(cost_fd(inputs), x)])
+
+    assert np.allclose(J_jac(0.1).full(), J_fd(0.1).full(), atol=1e-6)
+
+
 #########################
 # BILEVEL COST FUNCTION #
 #########################
@@ -182,7 +249,8 @@ def create_n_sliding_body_model(n: int, child_x_offset: float = 0.0):
 
 def build_bilevel_callback(name, mc, body_scale_groups=[], marker_offset_groups=[],
                            frame_offset_groups=[], ellipsoid_radii_scale_groups=[],
-                           beam_length_scale_groups=[], enable_fd=False):
+                           beam_length_scale_groups=[], enable_fd=False,
+                           position_loss=SquaredLoss()):
     """
     Register the given parameter groups on `mc` and build a BilevelCost's CostFunction,
     which reads its groups from the ModelCache, with an empty TrackingTaskSet as its
@@ -197,10 +265,11 @@ def build_bilevel_callback(name, mc, body_scale_groups=[], marker_offset_groups=
                   + list(frame_offset_groups) + list(ellipsoid_radii_scale_groups)
                   + list(beam_length_scale_groups)):
         mc.add_parameter_group(group)
-    tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(mc), FrameTrackingTerm(mc))
+    tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(mc, position_loss),
+                                        FrameTrackingTerm(mc, position_loss))
     cache = CostCache(mc)
-    return CostFunction(name, BilevelCost(), cache, cache.state, tracking_task_set,
-                        enable_fd=enable_fd)
+    return CostFunction(name, BilevelCost(position_loss=position_loss), cache,
+                        cache.state, tracking_task_set, enable_fd=enable_fd)
 
 
 def test_bilevel_cost_function_constructs_marker_term():
@@ -419,7 +488,12 @@ def test_bilevel_cost_function_jacobians_sliding_mass():
     assert np.allclose(J_jac(val).full(), J_fd(val).full(), atol=1e-6)
 
 
-def test_bilevel_cost_function_jacobians_full_body():
+# With delta=0.5, both markers' position errors fall beyond delta and the pelvis's
+# falls within it.
+@pytest.mark.parametrize(
+    'position_loss', [SquaredLoss(), HuberLoss(0.5), PseudoHuberLoss(0.5)],
+    ids=['squared', 'huber', 'pseudo_huber'])
+def test_bilevel_cost_function_jacobians_full_body(position_loss):
     model = osim.Model(MODEL_FPATH)
     model.initSystem()
     bodyset = model.getBodySet()
@@ -432,10 +506,12 @@ def test_bilevel_cost_function_jacobians_full_body():
 
     cost_jac = build_bilevel_callback(
         'cost_jac', ModelCache(model), body_scale_groups=body_scale_groups,
-        marker_offset_groups=[], frame_offset_groups=[])
+        marker_offset_groups=[], frame_offset_groups=[],
+        position_loss=position_loss)
     cost_fd = build_bilevel_callback(
         'cost_fd', ModelCache(model), body_scale_groups=body_scale_groups,
-        marker_offset_groups=[], frame_offset_groups=[], enable_fd=True)
+        marker_offset_groups=[], frame_offset_groups=[], enable_fd=True,
+        position_loss=position_loss)
 
     for cost in (cost_jac, cost_fd):
         cost.context.marker_term.add_marker(

@@ -8,6 +8,7 @@ from .ellipsoid_radii_scale_regularization_cost import (
 from .beam_length_scale_regularization_cost import BeamLengthScaleRegularizationCost
 from .coordinate_stiffness_cost import CoordinateStiffnessCost
 from .coordinate_damping_cost import CoordinateDampingCost
+from .losses import TrackingLoss, SquaredLoss, HuberLoss, PseudoHuberLoss
 from .tracking_cost import TrackingCost, BilevelCost
 from .anthropometric_regularization_cost import AnthropometricRegularizationCost
 
@@ -22,6 +23,10 @@ __all__ = [
     'BeamLengthScaleRegularizationCost',
     'CoordinateStiffnessCost',
     'CoordinateDampingCost',
+    'TrackingLoss',
+    'SquaredLoss',
+    'HuberLoss',
+    'PseudoHuberLoss',
     'TrackingCost',
     'BilevelCost',
     'AnthropometricRegularizationCost',
