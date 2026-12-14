@@ -6,6 +6,7 @@ import opensim as osim
 from scipy.interpolate import BSpline
 from osimfit.data_sources import MarkerSource, Trial
 from osimfit.solvers import InverseKinematicsSolver, SplinedKinematicsSolver
+from osimfit.costs import PseudoHuberLoss
 
 # EXAMPLE SPRINT
 # --------------
@@ -55,11 +56,13 @@ ik_solution.print(os.path.join('results', 'ik'), prefix='ik')
 # knot densities.
 knot_intervals = [0.04, 0.08]
 colors = ['blue', 'orange']
+delta = 0.01
 for knot_interval in knot_intervals:
     solver = SplinedKinematicsSolver(model,
                                      convergence_tolerance=1e-4,
                                      position_weight=1.0,
-                                     knot_interval=knot_interval)
+                                     knot_interval=knot_interval,
+                                     position_loss=PseudoHuberLoss(delta=delta))
     solver.add_trial(Trial('sprint', [marker_source]))
     spline_ik_solution = solver.solve(ik_solution)
     spline_ik_solution.print(

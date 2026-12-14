@@ -3,7 +3,7 @@ import casadi as ca
 import opensim as osim
 
 from ..costs import (BilevelCost, CostInput, CostCache, CostWorkspace,
-                     TrackingCost, CostEvaluation, TrialSample)
+                     TrackingCost, CostEvaluation, TrialSample, SquaredLoss)
 from ..costs.cost import CostTerm
 from ..model import (PARAMETER_TYPES, ModelCache, Parameter, BodyScale, MarkerOffset,
                      FrameOffset, EllipsoidRadiiScale, BeamLengthScale)
@@ -48,6 +48,8 @@ class SplinedKinematicsSolver(TrackingSolver):
     knot_interval: float, optional
         The spacing between consecutive knots in the B-spline basis, in seconds. Default
         is 0.05.
+    position_loss: TrackingLoss, optional
+        See `TrackingSolver`.
     """
     SUPPORTED_INPUTS = frozenset({'coordinates', 'speeds', 'body_scales',
                                   'marker_offsets', 'frame_offsets',
@@ -57,10 +59,12 @@ class SplinedKinematicsSolver(TrackingSolver):
     GLOBAL_INPUTS = SUPPORTED_INPUTS - {'coordinates', 'speeds'}
 
     def __init__(self, model, convergence_tolerance=1e-4, position_weight=1.0,
-                 orientation_weight=1.0, degree=3, knot_interval=0.05):
+                 orientation_weight=1.0, degree=3, knot_interval=0.05,
+                 position_loss=SquaredLoss()):
         super().__init__(model, convergence_tolerance=convergence_tolerance,
                          position_weight=position_weight,
-                         orientation_weight=orientation_weight)
+                         orientation_weight=orientation_weight,
+                         position_loss=position_loss)
         self._parameters_by_input: dict[str, list[Parameter]] = {}
         self.degree = degree
         self.knot_interval = knot_interval
@@ -214,7 +218,8 @@ class SplinedKinematicsSolver(TrackingSolver):
         cost_type = BilevelCost if num_params > 0 else TrackingCost
         tracking_cost = cost_type(
             self.position_weight, self.orientation_weight, self.marker_weights,
-            self.frame_position_weights, self.frame_orientation_weights)
+            self.frame_position_weights, self.frame_orientation_weights,
+            position_loss=self.position_loss)
         named_costs = [CostTerm('tracking', tracking_cost), *self.costs]
         for itrial, trial in enumerate(self.trials):
             times = trial_times[itrial]

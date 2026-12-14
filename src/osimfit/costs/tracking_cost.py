@@ -4,6 +4,7 @@ import opensim as osim
 
 from ..data_sources import Trial
 from .cost import Cost, CostCache, CostEvaluation, CostWorkspace, TrialSample
+from .losses import SquaredLoss, TrackingLoss
 from .tracking_terms import FrameTrackingTerm, MarkerTrackingTerm, TrackingTaskSet
 
 
@@ -11,7 +12,10 @@ class TrackingCost(Cost):
     """
     The weighted, squared error between the model's markers and frames and a trial's
     reference data, as a function of the model's generalized coordinates. Evaluated
-    through a `CostFunction` whose context is one sample's `TrackingTaskSet`.
+    through a `CostFunction` whose context is one sample's `TrackingTaskSet`. Position
+    errors are evaluated using a choice of `TrackingLoss`, either a standard squared
+    error (`SquaredLoss`) or a robust loss (e.g., `HuberLoss` or `PseudoHuberLoss`) that
+    reduces the influence of outlier data. Orientation errors always use a squared loss.
 
     Parameters
     ----------
@@ -31,6 +35,9 @@ class TrackingCost(Cost):
         Per-frame factors on the frame orientation error, keyed by the frame label
         (i.e., the osim.Model component path) model component path. Each multiplies with
         the overall `orientation_weight`. Absent frames use a weight of 1.0.
+    position_loss: TrackingLoss, optional
+        The loss applied to each marker and frame-origin position residual. Default is
+        `SquaredLoss()`.
     """
 
     requires_sample = True
@@ -40,12 +47,14 @@ class TrackingCost(Cost):
                  orientation_weight: float = 1.0,
                  marker_weights: dict[str, float] = None,
                  frame_position_weights: dict[str, float] = None,
-                 frame_orientation_weights: dict[str, float] = None):
+                 frame_orientation_weights: dict[str, float] = None,
+                 position_loss: TrackingLoss = SquaredLoss()):
         self.position_weight = position_weight
         self.orientation_weight = orientation_weight
         self.marker_weights = dict(marker_weights or {})
         self.frame_position_weights = dict(frame_position_weights or {})
         self.frame_orientation_weights = dict(frame_orientation_weights or {})
+        self.position_loss = position_loss
 
     def get_marker_weight(self, marker_path: str) -> float:
         return self.position_weight * self.marker_weights.get(marker_path, 1.0)
@@ -82,8 +91,9 @@ class TrackingCost(Cost):
         itime: int
             Index of the time sample within `trial` to track.
         """
-        tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(cache.mc),
-                                            FrameTrackingTerm(cache.mc))
+        tracking_task_set = TrackingTaskSet(
+            MarkerTrackingTerm(cache.mc, self.position_loss),
+            FrameTrackingTerm(cache.mc, self.position_loss))
 
         for data in trial.frame_data:
             for iframe, frame_path in enumerate(data.labels):
@@ -140,8 +150,8 @@ class BilevelCost(TrackingCost):
     Parameters
     ----------
     position_weight, orientation_weight, marker_weights, frame_position_weights,
-    frame_orientation_weights
-        See `TrackingCost`, which defines the weighting these costs apply.
+    frame_orientation_weights, position_loss
+        See `TrackingCost`, which defines the weighting and loss these costs apply.
     """
     required_inputs = frozenset(
         {'coordinates', 'body_scales', 'marker_offsets', 'frame_offsets',
@@ -171,8 +181,9 @@ class BilevelCost(TrackingCost):
     def create_tracking_task_set(self, cache: CostCache, trial: Trial,
                                  itime: int) -> TrackingTaskSet:
         mc = cache.mc
-        tracking_task_set = TrackingTaskSet(MarkerTrackingTerm(mc),
-                                            FrameTrackingTerm(mc))
+        tracking_task_set = TrackingTaskSet(
+            MarkerTrackingTerm(mc, self.position_loss),
+            FrameTrackingTerm(mc, self.position_loss))
         marker_index_of = {path: i for i, grp in enumerate(mc.marker_offset_groups)
                            for path in grp.component_paths}
         frame_index_of = {path: i for i, grp in enumerate(mc.frame_offset_groups)
