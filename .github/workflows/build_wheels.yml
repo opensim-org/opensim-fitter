@@ -12,22 +12,12 @@ permissions:
 
 env:
   OPENSIM_BUILD_WHEELS: 'on'
+  BUILD_PYTHON_VERSION: '3.11'
 
 jobs:
   build_windows_wheels:
 
     runs-on: windows-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - python-version: '3.11'
-          python-tag: cp311
-        - python-version: '3.12'
-          python-tag: cp312
-        - python-version: '3.13'
-          python-tag: cp313
 
     env:
       OPENSIM_BUILD_JOBS: 4
@@ -41,10 +31,9 @@ jobs:
       id: setup
       uses: actions/setup-python@v4
       with:
-        python-version: '${{ matrix.python-version }}'
+        python-version: '${{ env.BUILD_PYTHON_VERSION }}'
 
     - name: Install numpy
-      # Need numpy to use SWIG numpy typemaps; pyyaml is read by install_opensim.py.
       run: |
         python -m pip install --upgrade pip setuptools wheel
         python -m pip install numpy pyyaml
@@ -68,47 +57,15 @@ jobs:
         cd "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python"
         pip wheel . --no-deps --wheel-dir dist
 
-    - name: Capture wheel path
-      id: wheel
-      run: |
-        cd "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist"
-        WHEEL=$(ls -1 opensim*.whl | head -n1)
-        echo "path=$WHEEL" >> $GITHUB_OUTPUT
-
     - name: Upload windows wheel
       uses: actions/upload-artifact@v4
       with:
-        name: wheels-windows-${{ matrix.python-tag }}
+        name: wheels-windows
         path: ${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/opensim*.whl
         overwrite: true
 
-    - name: Test Python bindings
-      # Installed into a clean venv rather than the build environment, so that the
-      # test proves the wheel is self-contained rather than picking up libraries
-      # left behind by the build.
-      run: |
-        python -m venv smoke-venv
-        smoke-venv/Scripts/pip install "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/${{ steps.wheel.outputs.path }}"
-        smoke-venv/Scripts/python -c "
-        import opensim
-        print(opensim.GetVersionAndDate())
-        opensim.Model().initSystem()
-        print('import and initSystem OK')
-        "
-
   build_osx_wheels:
     runs-on: macos-15
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - python-version: '3.11'
-          python-tag: cp311
-        - python-version: '3.12'
-          python-tag: cp312
-        - python-version: '3.13'
-          python-tag: cp313
 
     env:
       OPENSIM_BUILD_JOBS: 3
@@ -121,7 +78,7 @@ jobs:
     - name: Install Python packages
       uses: actions/setup-python@v4
       with:
-        python-version: '${{ matrix.python-version }}'
+        python-version: '${{ env.BUILD_PYTHON_VERSION }}'
 
     - name: Install numpy
       run: |
@@ -148,37 +105,16 @@ jobs:
         python -m build --wheel .
 
     - name: Delocate check
-      # Diagnostic only. The package is made standalone by OPENSIM_PYTHON_STANDALONE
-      # plus @loader_path rpaths rather than by delocate, so this is here to surface
-      # any dylib still resolving outside the wheel.
       run: |
         cd "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python"
         delocate-listdeps --all dist/*.whl || true
 
-    - name: Capture wheel path
-      id: wheel
-      run: |
-        cd "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist"
-        WHEEL=$(ls -1 opensim*.whl | head -n1)
-        echo "path=$WHEEL" >> $GITHUB_OUTPUT
-
     - name: Upload osx wheel
       uses: actions/upload-artifact@v4
       with:
-        name: wheels-macos-${{ matrix.python-tag }}
+        name: wheels-macos
         path: ${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/opensim*.whl
         overwrite: true
-
-    - name: Test Python bindings
-      run: |
-        python -m venv smoke-venv
-        smoke-venv/bin/pip install "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/${{ steps.wheel.outputs.path }}"
-        env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH smoke-venv/bin/python -c "
-        import opensim
-        print(opensim.GetVersionAndDate())
-        opensim.Model().initSystem()
-        print('import and initSystem OK with no DYLD_LIBRARY_PATH')
-        "
 
   build_linux_wheels:
 
@@ -186,13 +122,9 @@ jobs:
     container:
       image: quay.io/pypa/manylinux_2_28_x86_64
 
-    strategy:
-      fail-fast: false
-      matrix:
-        python: ["cp311", "cp312", "cp313"]
-
     env:
       OPENSIM_BUILD_JOBS: 4
+      PYTHON_TAG: cp311
 
     steps:
     - uses: actions/checkout@v4
@@ -201,12 +133,10 @@ jobs:
 
     - name: Set Python
       run: |
-        echo "PY=/opt/python/${{ matrix.python }}-${{ matrix.python }}/bin/python" >> $GITHUB_ENV
-        echo "/opt/python/${{ matrix.python }}-${{ matrix.python }}/bin" >> $GITHUB_PATH
+        echo "PY=/opt/python/$PYTHON_TAG-$PYTHON_TAG/bin/python" >> $GITHUB_ENV
+        echo "/opt/python/$PYTHON_TAG-$PYTHON_TAG/bin" >> $GITHUB_PATH
 
     - name: Install Numpy
-      # cmake and ninja come from pip because the manylinux image ships neither;
-      # pyyaml is read by install_opensim.py.
       run: |
         $PY -m pip install --upgrade pip
         $PY -m pip install numpy pyyaml cmake ninja build auditwheel
@@ -235,7 +165,6 @@ jobs:
         patchelf
 
     - name: Install SWIG
-      # opensim-core requires SWIG >= 4.4.1, which is newer than the yum package.
       run: |
         cd "$RUNNER_TEMP"
         wget -q https://github.com/swig/swig/archive/refs/tags/v4.4.1.tar.gz
@@ -245,7 +174,6 @@ jobs:
         echo "$HOME/swig/bin" >> $GITHUB_PATH
 
     - name: Mark workspace as safe for git (manylinux container)
-      # install_opensim.py shells out to git in the workspace and each submodule.
       run: |
         git config --global --add safe.directory "$GITHUB_WORKSPACE"
         git config --global --add safe.directory "$GITHUB_WORKSPACE/opensim-core"
@@ -286,34 +214,60 @@ jobs:
           $PY -m auditwheel repair "$whl" -w dist/repaired/
         done
 
-    - name: Capture wheel path
-      id: wheel
-      run: |
-        cd "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/repaired"
-        WHEEL=$(ls -1 opensim*.whl | head -n1)
-        echo "path=$WHEEL" >> $GITHUB_OUTPUT
-
     - name: Upload linux wheel
       uses: actions/upload-artifact@v4
       with:
-        name: wheels-linux-${{ matrix.python }}
+        name: wheels-linux
         path: ${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/repaired/opensim*.whl
         overwrite: true
 
+  test_wheels:
+    needs: [build_windows_wheels, build_osx_wheels, build_linux_wheels]
+
+    runs-on: ${{ matrix.platform.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+        - os: windows-latest
+          artifact: wheels-windows
+          venv-bin: smoke-venv/Scripts
+        - os: macos-15
+          artifact: wheels-macos
+          venv-bin: smoke-venv/bin
+        - os: ubuntu-latest
+          artifact: wheels-linux
+          venv-bin: smoke-venv/bin
+        python-version: ['3.11', '3.12', '3.13', '3.14']
+
+    steps:
+    - name: Install Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '${{ matrix.python-version }}'
+
+    - name: Download wheel
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ matrix.platform.artifact }}
+        path: dist
+
     - name: Test Python bindings
       run: |
-        $PY -m venv smoke-venv
-        smoke-venv/bin/pip install "${{ steps.configure.outputs.CMAKE_INSTALL_PREFIX }}/sdk/Python/dist/repaired/${{ steps.wheel.outputs.path }}"
-        env -u LD_LIBRARY_PATH smoke-venv/bin/python -c "
+        python -m venv smoke-venv
+        ${{ matrix.platform.venv-bin }}/pip install dist/opensim*.whl
+        env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+          ${{ matrix.platform.venv-bin }}/python -c "
         import opensim
         print(opensim.GetVersionAndDate())
         opensim.Model().initSystem()
-        print('import and initSystem OK with no LD_LIBRARY_PATH')
+        print('import and initSystem OK with no library path overrides')
         "
 
   publish_draft_release:
 
-    needs: [build_windows_wheels, build_osx_wheels, build_linux_wheels]
+    needs: [test_wheels]
 
     runs-on: ubuntu-latest
 

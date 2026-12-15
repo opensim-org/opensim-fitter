@@ -13,13 +13,13 @@ For now, OpenSim Fitter requires installing a custom branch of OpenSim that disa
 
     uv run dependencies/install_opensim.py
 
-Wheels are currently available for the following platforms and Python versions:
+Wheels are currently available for the following platforms. Each platform has a single wheel built against the Python stable ABI (`abi3`), so the same wheel works across Python versions; the versions listed are the ones it is tested on:
 
 | Platform | Architecture | Python versions |
 | --- | --- | --- |
-| Windows | x86_64 | 3.11, 3.12, 3.13 |
-| macOS | arm64 (Apple Silicon) | 3.11, 3.12, 3.13 |
-| Linux (manylinux_2_28) | x86_64 | 3.11, 3.12, 3.13 |
+| Windows | x86_64 | 3.11, 3.12, 3.13, 3.14 |
+| macOS | arm64 (Apple Silicon) | 3.11, 3.12, 3.13, 3.14 |
+| Linux (manylinux_2_28) | x86_64 | 3.11, 3.12, 3.13, 3.14 |
 
 If no wheel matches your interpreter and platform, build OpenSim from source instead (see below).
 
